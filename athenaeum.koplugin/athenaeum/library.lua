@@ -1757,12 +1757,9 @@ function Library.menuEntry(plugin)
             })
             if plugin then
                 items[#items].separator = true
-                local Updater = require("athenaeum/updater")
-                local updates = Updater.menuItems(plugin)
-                if Updater.combined() then
-                    updates[1].help_text = _("Checks Concordance too, with Concordance's updater.")
+                for _i, item in ipairs(require("athenaeum/updater").menuItems(plugin)) do
+                    table.insert(items, item)
                 end
-                for _i, item in ipairs(updates) do table.insert(items, item) end
             end
             return items
         end,
