@@ -1,9 +1,15 @@
-# Publishes a release of one plugin for its updater, either
+# Publishes a release of a plugin for its updater, either
 #
+# - automatically, on a push to main: each plugin below whose version in its
+#   _meta.lua has no <plugin>-vX.Y.Z tag yet is released, and the commit
+#   tagged (so bumping the version is enough), or
 # - when a <plugin>-vX.Y.Z tag is pushed (e.g. knuthplass-v0.6.0; the version
 #   must match the plugin's _meta.lua), or
 # - by hand (Actions → Release plugin → Run workflow, on main, choosing the
 #   plugin), which tags the commit with the version in its _meta.lua.
+#
+# (The tags this workflow creates don't start it again: GitHub doesn't run
+# workflows for pushes made with its own token.)
 #
 # The zip and plugin.json go on the versioned release (<plugin>-vX.Y.Z), and
 # plugin.json is also put on the plugin's rolling release, named after the
@@ -20,6 +26,9 @@ name: Release plugin
 
 on:
   push:
+    # (Every push to main: the plan job finds nothing to release unless a
+    # version has no tag yet.)
+    branches: [main]
     tags: ["*-v*.*.*"]
   workflow_dispatch:
     inputs:
@@ -37,7 +46,56 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Which plugins to release: for a push to main, those whose version has
+  # no tag yet (none, often: other changes to _meta.lua).
+  plan:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      plugins: ${{ steps.plan.outputs.plugins }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_PLUGIN: ${{ inputs.plugin }}
+        run: |
+          set -euo pipefail
+          # The plugins released here (keep in step with the inputs above).
+          releasable="knuthplass"
+          if [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
+            plugins=""
+            for plugin in $releasable; do
+              meta="$plugin.koplugin/_meta.lua"
+              version=$(sed -n 's/^ *version = "\([0-9]*\.[0-9]*\.[0-9]*\)",$/\1/p' "$meta")
+              [ -n "$version" ] || { echo "::error::no version in $meta"; exit 1; }
+              tag="$plugin-v$version"
+              if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+                  || git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+                echo "$tag exists: nothing to release for $plugin"
+              else
+                echo "Version $version of $plugin is new: releasing it"
+                plugins="$plugins $plugin"
+              fi
+            done
+          elif [ "$EVENT" = "push" ]; then
+            plugins=${REF_NAME%-v*}
+          else
+            plugins=$INPUT_PLUGIN
+          fi
+          json=$(printf '%s\n' $plugins | jq -Rnc '[inputs | select(length > 0)]')
+          echo "plugins=$json" >> "$GITHUB_OUTPUT"
+
   release:
+    needs: plan
+    if: needs.plan.outputs.plugins != '[]'
+    strategy:
+      matrix:
+        plugin: ${{ fromJSON(needs.plan.outputs.plugins) }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -49,17 +107,13 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
-          INPUT_PLUGIN: ${{ inputs.plugin }}
+          MATRIX_PLUGIN: ${{ matrix.plugin }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" = "push" ]; then
-            plugin=${REF_NAME%-v*}
-          else
-            plugin=$INPUT_PLUGIN
-            if [ "$REF" != "refs/heads/main" ]; then
-              echo "::error::run it on main (not $REF_NAME)"
-              exit 1
-            fi
+          plugin=$MATRIX_PLUGIN
+          if [ "$EVENT" = "workflow_dispatch" ] && [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::run it on main (not $REF_NAME)"
+            exit 1
           fi
           case "$plugin" in
             knuthplass) ;;
@@ -71,7 +125,7 @@ jobs:
           title=$(sed -n 's/^ *fullname = _("\(.*\)"),$/\1/p' "$meta")
           [ -n "$title" ] || title=$plugin
           tag="$plugin-v$version"
-          if [ "$EVENT" = "push" ]; then
+          if [ "$EVENT" = "push" ] && [ "$REF" != "refs/heads/main" ]; then
             if [ "$tag" != "$REF_NAME" ]; then
               echo "::error::tag $REF_NAME does not match $meta version $version"
               exit 1
@@ -106,7 +160,8 @@ jobs:
             > out/plugin.json
           cat out/plugin.json
 
-      # For a manual run this also creates the tag, on the commit tested.
+      # For a manual or automatic run this also creates the tag, on the
+      # commit tested.
       - name: Publish
         run: |
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --latest=false --target "$GITHUB_SHA" \

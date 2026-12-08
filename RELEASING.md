@@ -11,10 +11,16 @@ updates".
 
 1. Set `version` in the plugin's `_meta.lua` (semantic versioning: the
    updater only installs a higher version).
-2. Commit and push to main.
-3. Either push a tag `<plugin>-v<version>` (e.g. `knuthplass-v0.6.0`), or run
-   Actions → "Release plugin" → Run workflow on main, choosing the plugin
-   (this creates the tag).
+2. Commit and push to main. That's all: on every push to main, the workflow
+   releases each plugin whose version has no `<plugin>-v<version>` tag yet,
+   and creates the tag. (Pushes that don't change a version release
+   nothing.)
+
+Instead, a release can also be started by pushing a tag
+`<plugin>-v<version>` (e.g. `knuthplass-v0.6.0`) that matches `_meta.lua`,
+or from Actions → "Release plugin" → Run workflow on main, choosing the
+plugin (this creates the tag). A plugin is released automatically only if
+it's in the workflow's `releasable` list (currently `knuthplass`).
 
 The workflow (`.github/workflows/release.yml`) checks the tag matches
 `_meta.lua`, runs the tests (`scripts/test.sh`), zips `<plugin>.koplugin`,
