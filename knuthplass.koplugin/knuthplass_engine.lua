@@ -34,6 +34,12 @@ local Engine = {
     max_lib_size = 16 * 1024 * 1024,
     -- The early user patch: a copy of knuthplass_loader.lua.
     patch_name = "1-knuthplass-engine.lua",
+    -- Seconds KOReader must keep running after a book is ready (past its
+    -- first page) for a new engine to pass its trial.
+    trial_seconds = 30,
+    -- Seconds after the plugin loads that a watched start (after a KOReader
+    -- update) counts as having run long enough.
+    watch_seconds = 60,
 }
 
 -- State ---------------------------------------------------------------------
@@ -404,6 +410,7 @@ function Engine.restoreStock()
     local state = Loader.readState() or {}
     state.enabled = false
     state.pending = nil
+    Loader.endWatch(state)
     local ok, err = Loader.writeState(state)
     if not ok then return nil, err end
     os.remove(Loader.libPath())
@@ -441,8 +448,11 @@ local function proven(state, why)
     Loader.writeState(state)
 end
 
---- Called when a book has opened: a pending engine that is running (and
--- reports its build, if it's known) has proved itself.
+--- Called once KOReader has kept running with a book open (trial_seconds
+-- after the book was ready, so after its first page was drawn, which is
+-- where an engine that doesn't match KOReader's Lua code tends to crash):
+-- a pending engine that is running (and reports its build, if it's known)
+-- has proved itself.
 function Engine.verify(build)
     local state = Loader.readState()
     if state and state.enabled and state.pending and Engine.redirected()
@@ -466,8 +476,41 @@ function Engine.verifyOnExit()
     end
 end
 
---- Run verifyOnExit when KOReader quits (UIManager:quit: the Exit menu,
--- restarts and power off all go through it). Once per session.
+--- Whether the engine this session loaded is the installed one.
+local function runsInstalled(state)
+    local loaded = Engine.loadedCommit()
+    return state and state.enabled and loaded
+        and (state.commit == nil or loaded == true or loaded == state.commit)
+        and state.rev == Engine.revision()
+end
+
+--- Called once a start watched after a KOReader update (see the loader)
+-- has run long enough (watch_seconds), or KOReader quits normally or
+-- suspends: it doesn't count as a quick stop, and is one fewer to watch.
+function Engine.survived()
+    local state = Loader.readState()
+    if not (runsInstalled(state) and state.watch and state.running) then return end
+    state.running = nil
+    state.quick_stops = nil
+    state.watch = state.watch - 1
+    if state.watch <= 0 then
+        logger.info("KnuthPlass: engine", state.commit, "watched after the update: no quick stops")
+        Loader.endWatch(state)
+    end
+    Loader.writeState(state)
+end
+
+--- Start the watch_seconds timer for survived. Once per session.
+function Engine.startWatchTimer()
+    if Engine.watch_timer_started then return end
+    Engine.watch_timer_started = true
+    require("ui/uimanager"):scheduleIn(Engine.watch_seconds, function()
+        pcall(Engine.survived)
+    end)
+end
+
+--- Run verifyOnExit and survived when KOReader quits (UIManager:quit: the
+-- Exit menu, restarts and power off all go through it). Once per session.
 function Engine.hookExit()
     local UIManager = require("ui/uimanager")
     if UIManager._knuthplass_exit_hooked then return end
@@ -475,6 +518,7 @@ function Engine.hookExit()
     local quit = UIManager.quit
     UIManager.quit = function(...)
         pcall(Engine.verifyOnExit)
+        pcall(Engine.survived)
         return quit(...)
     end
 end

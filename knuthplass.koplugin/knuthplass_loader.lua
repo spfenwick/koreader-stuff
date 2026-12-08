@@ -18,14 +18,23 @@ processes, it must load, and provide every function KOReader's own engine
 (which matches KOReader's Lua code) does. If it doesn't, KOReader's own
 engine is used, and the plugin offers a matching build.
 
-Until a book has opened with a newly installed (or re-checked) engine, or
-KOReader has quit normally after loading it (the plugin then clears
-"pending"), it counts the times the engine is loaded; if it fails to load,
-or is loaded more than max_attempts times (KOReader crashed or was stopped
-each time before either), it goes back to the last engine
-known to work (the plugin keeps a copy when it installs a new one), or else
-KOReader's own engine, and records why. A failed re-check after a KOReader
-update does the same.
+Until a newly installed (or re-checked) engine has kept KOReader running
+for a while with a book open (the plugin's trial_seconds after the book is
+ready, so past its first page), or KOReader has quit normally after loading
+it (the plugin then clears "pending"), it counts the times the engine is
+loaded; if it fails to load, or is loaded more than max_attempts times
+(KOReader crashed or was stopped each time before either), it goes back to
+the last engine known to work (the plugin keeps a copy when it installs a
+new one), or else KOReader's own engine, and records why. A failed re-check
+after a KOReader update does the same.
+
+After a KOReader update, the check above sees only which functions the
+engine has, not their arguments (a changed signature in cre.cpp passes it).
+So for the next watch_starts starts that get past the trial, it also watches
+for KOReader stopping soon after starting: each start sets "running", which
+the plugin clears once KOReader has run for its watch_seconds, quits
+normally or suspends. If max_attempts starts in a row end with it still set,
+it goes back as above.
 
 Forked child processes (CoverBrowser's, say, which open books for their
 covers) load the engine as it's set up, but leave the counting, and falling
@@ -37,6 +46,8 @@ Keep it self-contained: it runs before most of KOReader is set up.
 local Loader = {
     module = "libs/libkoreader-cre",
     max_attempts = 2,
+    -- Starts watched for quick stops after a KOReader update.
+    watch_starts = 3,
     -- Seconds a loading test may take.
     probe_timeout = 20,
 }
@@ -135,6 +146,9 @@ end
 --              at good.lib to go back to: { lib, commit, id, rev }
 --   failed_commit, failed_id = the engine that failed, when it was replaced
 --              by good (commit and id are then good's)
+--   watch    = after a KOReader update: starts still to watch for quick
+--              stops; running = this start hasn't yet run long enough;
+--              quick_stops = watched starts in a row that didn't
 
 local function serialize(value, indent)
     local t = type(value)
@@ -335,9 +349,17 @@ local function exists(path)
     return true
 end
 
+--- Stop watching for quick stops (doesn't write the state).
+function Loader.endWatch(state)
+    state.watch = nil
+    state.running = nil
+    state.quick_stops = nil
+end
+
 local function disable(state, reason)
     state.enabled = false
     state.failed = reason
+    Loader.endWatch(state)
     Loader.writeState(state)
 end
 
@@ -364,6 +386,7 @@ local function fallBack(state, reason)
     state.pending = nil
     state.attempts = nil
     state.unchecked_rev = nil
+    Loader.endWatch(state)
     Loader.writeState(state)
     return true
 end
@@ -410,6 +433,17 @@ loadInstalled = function(state)
             return loadFallback(state, "KOReader stopped without opening a book with it or quitting normally")
         end
         -- On disk before the engine runs, in case it crashes.
+        Loader.writeState(state)
+    elseif state.watch then
+        -- The last watched start didn't run long enough.
+        if state.running then
+            state.quick_stops = (state.quick_stops or 0) + 1
+            if state.quick_stops >= Loader.max_attempts then
+                return loadFallback(state, "after the KOReader update, KOReader stopped soon after starting "
+                    .. state.quick_stops .. " times in a row")
+            end
+        end
+        state.running = true
         Loader.writeState(state)
     end
     local open, err = package.loadlib(state.lib, "luaopen_cre")
@@ -496,6 +530,9 @@ function Loader.apply()
         state.unchecked_rev = nil
         state.pending = true
         state.attempts = 0
+        -- And watched for quick stops once that's over.
+        Loader.endWatch(state)
+        state.watch = Loader.watch_starts
         Loader.writeState(state)
     end
     Loader.pid = getpid()

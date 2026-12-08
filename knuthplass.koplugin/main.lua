@@ -382,8 +382,10 @@ function KnuthPlass:init()
     self.supported = {}
     self.active = false
     self:onDispatcherRegisterActions()
-    -- A new engine on trial has proved itself if KOReader quits normally.
+    -- A new engine on trial has proved itself if KOReader quits normally;
+    -- after a KOReader update, starts are watched for quick stops.
     pcall(Engine.hookExit)
+    pcall(Engine.startWatchTimer)
     if self.ui.rolling then
         -- Only reflowable (CREngine) documents have these settings.
         self.ui.menu:registerToMainMenu(self)
@@ -503,10 +505,8 @@ end
 -- Runs after the core reader modules have read their settings (plugins are
 -- registered after them) and before the document is first rendered.
 function KnuthPlass:onReadSettings(config)
+    -- (A new engine on trial proves itself only later: see onReaderReady.)
     self.active = self:engineSupported()
-    if self.ui.rolling then
-        Engine.verify(Engine.installedBuild())
-    end
     if not self.active then
         if self.ui.rolling then
             logger.info("Knuth–Plass: this CREngine has no Knuth–Plass support; plugin inactive")
@@ -526,9 +526,22 @@ function KnuthPlass:onReadSettings(config)
     end
 end
 
+-- Suspending isn't a quick stop (a start watched after a KOReader update).
+function KnuthPlass:onSuspend()
+    pcall(Engine.survived)
+end
+
 function KnuthPlass:onReaderReady()
     if self.active then
         self:hookProfiles()
+    end
+    if self.ui.rolling then
+        -- Not now, before the first page is drawn: an engine that doesn't
+        -- match KOReader's Lua code (a changed function signature) may
+        -- crash KOReader drawing it, and then must still count as on trial.
+        UIManager:scheduleIn(Engine.trial_seconds, function()
+            pcall(function() Engine.verify(Engine.installedBuild()) end)
+        end)
     end
     self:showRollback()
     self:scheduleUpdateCheck()

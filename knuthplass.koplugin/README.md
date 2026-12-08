@@ -160,8 +160,11 @@ reMarkable 1 or 2 uses `remarkable`.)
 - The check after a KOReader update (below) only sees which functions the
   engine has, not what they return. When `cre.cpp` changes a function's
   results, an engine built before the change passes the check but can crash
-  KOReader once a book is open. "Restore standard engine" (Tools) and then
-  "Check for updates" installs the matching build without opening a book.
+  KOReader once a book is open. The start-up guard (below) catches the
+  usual case, a crash as the first page is drawn or soon after starting,
+  and goes back to the previous engine. Otherwise, "Restore standard
+  engine" (Tools) and then "Check for updates" installs the matching build
+  without opening a book.
 - On Android, KOReader links its libraries, engine included, into one
   (`libkoreader-monolibtic.so`), so the engine is built with crengine, the
   libraries it uses and the C++ runtime linked in and hidden
@@ -195,7 +198,8 @@ reMarkable 1 or 2 uses `remarkable`.)
   previous engine" (Tools menu, or "Roll back" in the dialog) switches to
   it from the next start, and the engine it replaces isn't offered again
   for this KOReader version.
-- Until a book has opened with a new engine, or KOReader has quit normally
+- Until KOReader has kept running with a book open for 30 seconds (so
+  past drawing its first page) with a new engine, or has quit normally
   (Exit, Restart, power off) after loading it, the patch counts the times
   it's loaded. If it fails to load, or KOReader stops twice without either
   (a crash, or a forced stop), the previous engine is used from then on (or
@@ -205,12 +209,16 @@ reMarkable 1 or 2 uses `remarkable`.)
 - After a KOReader update, the patch checks the engine again on the first
   start, in separate processes: it must load with the new version, and have
   every function KOReader's own engine has (which matches KOReader's Lua
-  code). If it does, it's kept, and counted again until a book has opened
-  with it. If it doesn't, the previous engine is used if it passes the same
-  check, otherwise KOReader's own, and "Check for updates" offers a matching
-  build. (If KOReader's own engine can't be
-  checked, KOReader's own is used for that version, and "Check for updates"
-  checks and reinstates the engine without downloading it again.)
+  code). If it does, it's kept, and counted again as above. As that check
+  can't see a changed function signature, the next three starts after that
+  are also watched: if KOReader stops twice in a row within a minute of
+  starting (without quitting normally or going to sleep), the engine is
+  treated as failed in the same way. If it doesn't pass the check, the
+  previous engine is used if it passes the same check, otherwise KOReader's
+  own, and "Check for updates" offers a matching build. (If KOReader's own
+  engine can't be checked, KOReader's own is used for that version, and
+  "Check for updates" checks and reinstates the engine without downloading
+  it again.)
 - Versions before 0.4.0 replaced `libs/libkoreader-cre.so`. On the first
   start with 0.4.0 or later, KOReader's own engine is put back (from
   `libkoreader-cre.so.stock`) and the Knuth–Plass engine moves to

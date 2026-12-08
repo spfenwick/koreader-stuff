@@ -433,6 +433,38 @@ do
     assert(#ui.profiles:getProfileFromCurrentBookSettings("again").settings.order == #profile.settings.order)
 end
 
+-- A new engine on trial proves itself only once KOReader has kept running
+-- for a while after the book was ready (so past its first page), not as
+-- the book's settings are read.
+do
+    local Engine = require("knuthplass_engine")
+    local verify, installedBuild = Engine.verify, Engine.installedBuild
+    local verified = {}
+    Engine.verify = function(build) table.insert(verified, build) end
+    Engine.installedBuild = function() return "build" end
+    local ui = makeUI("200")
+    local plugin = Plugin:new{ ui = ui, version = "0.1.0", path = "/plugins/knuthplass.koplugin" }
+    plugin:onReadSettings(ui.doc_settings)
+    assert(#verified == 0)
+    scheduled = {}
+    plugin:onReaderReady()
+    assert(#verified == 0)
+    local trial
+    for _i, task in ipairs(scheduled) do
+        if task.delay == Engine.trial_seconds then trial = task end
+    end
+    assert(trial)
+    trial.fn()
+    assert(#verified == 1 and verified[1] == "build")
+    Engine.verify, Engine.installedBuild = verify, installedBuild
+    -- Suspending doesn't count as a quick stop (and doesn't stop the event).
+    local survived = Engine.survived
+    local survivals = 0
+    Engine.survived = function() survivals = survivals + 1 end
+    assert(not plugin:onSuspend() and survivals == 1)
+    Engine.survived = survived
+end
+
 -- Every setting is a Dispatcher action whose event the plugin handles.
 local action_count = 0
 for name, action in pairs(registered_actions) do
@@ -556,12 +588,18 @@ do
 
     -- Opening a book schedules one automatic check per session; with
     -- automatic updates off it returns without touching the network.
+    -- (Each also schedules the engine's trial check: see the engine tests.)
     scheduled = {}
     Updater.scheduled = nil
     plugin:onReaderReady()
     plugin:onReaderReady()
-    assert(#scheduled == 1, #scheduled)
-    scheduled[1].fn()
+    local trial_seconds = require("knuthplass_engine").trial_seconds
+    local checks = {}
+    for _i, task in ipairs(scheduled) do
+        if task.delay ~= trial_seconds then table.insert(checks, task) end
+    end
+    assert(#checks == 1 and #scheduled == 3, #scheduled)
+    checks[1].fn()
     assert(G_reader_settings.store.knuthplass_updates.last_check == nil)
 end
 
@@ -878,6 +916,67 @@ do
     Engine.verify("good")
     assert(not Loader.readState().pending)
     assert(start() == data) -- no more checking for this version
+
+    -- After the update, starts are also watched for quick stops (an engine
+    -- with a changed function signature passes the check above). That
+    -- start is the first watched: running until it has run long enough.
+    state = Loader.readState()
+    assert(state.watch == Loader.watch_starts and state.running and not state.quick_stops)
+    Engine.survived()
+    state = Loader.readState()
+    assert(state.watch == Loader.watch_starts - 1 and not state.running)
+    -- One quick stop, then a start that runs long enough: not in a row.
+    assert(start() == data and start() == data)
+    assert(Loader.readState().quick_stops == 1)
+    Engine.survived()
+    state = Loader.readState()
+    assert(state.watch == Loader.watch_starts - 2 and not state.quick_stops)
+    -- Quitting normally counts as running long enough (through the hook).
+    assert(start() == data)
+    do
+        local UIManager = require("ui/uimanager")
+        local quit, hooked = UIManager.quit, UIManager._knuthplass_exit_hooked
+        UIManager.quit = function() end
+        UIManager._knuthplass_exit_hooked = nil
+        Engine.hookExit()
+        UIManager:quit()
+        UIManager.quit, UIManager._knuthplass_exit_hooked = quit, hooked
+    end
+    -- That was the last start to watch: stops aren't counted any more.
+    state = Loader.readState()
+    assert(state.watch == nil and state.running == nil and state.quick_stops == nil)
+    for _i = 1, 3 do assert(start() == data) end
+    assert(Loader.readState().running == nil)
+    -- Once per session, a timer counts the start as having run long enough.
+    do
+        local saved = scheduled
+        scheduled = {}
+        Engine.watch_timer_started = nil
+        Engine.startWatchTimer()
+        Engine.startWatchTimer()
+        assert(#scheduled == 1 and scheduled[1].delay == Engine.watch_seconds)
+        scheduled[1].fn() -- (nothing watched: no change)
+        assert(Loader.readState().watch == nil)
+        scheduled = saved
+    end
+
+    -- An engine that passes the trial after an update, but then stops
+    -- KOReader soon after starting twice in a row: the previous engine
+    -- (kept from above; for the earlier version, so checked from the next
+    -- start, and KOReader's own until then).
+    koreader_rev = koreader_rev .. "+"
+    assert(start() == data)
+    Engine.verify("good")
+    assert(start() == data and start() == data)
+    assert(start() == "standard")
+    rolled_back = Engine.takeRollback()
+    assert(rolled_back.commit == "good" and rolled_back.fallback == "forky")
+    assert(rolled_back.reason:find("soon after starting 2 times", 1, true), rolled_back.reason)
+    state = Loader.readState()
+    assert(state.enabled and state.commit == "forky")
+    assert(state.watch == nil and state.running == nil and state.quick_stops == nil)
+    -- (Not offered again for this version.)
+    assert(Engine.getState().bad["good/lib-good.so@" .. koreader_rev])
 
     -- One that lacks a function KOReader's own engine has: KOReader's own,
     -- and it isn't offered again for this version.
