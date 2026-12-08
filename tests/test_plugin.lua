@@ -595,6 +595,69 @@ do
     assert(Engine.findBuild({ builds = { base1 = entry("abc") } }, "base1", "kobo") == nil)
     assert(Engine.buildId(manifest.builds.fpA.kobo) == "abc/lib-abc.so")
 
+    -- Up to date only if the running engine is this very build: the same
+    -- crengine commit is rebuilt when a koreader-base changes cre.cpp.
+    do
+        local new = { commit = "abc", file = "lib-abc-fpNew.so" }
+        assert(Engine.isCurrent(new, "abc", { id = "abc/lib-abc-fpNew.so" }))
+        assert(not Engine.isCurrent(new, "abc", { id = "abc/lib-abc-fpOld.so" }))
+        assert(not Engine.isCurrent(new, "abc", nil))
+        assert(not Engine.isCurrent(new, "", { id = "abc/lib-abc-fpNew.so" }))
+        assert(not Engine.isCurrent(new, "def", { id = "abc/lib-abc-fpNew.so" }))
+    end
+
+    -- Engine.check offers the rebuild over an engine of the same commit
+    -- built for another koreader-base, and skips by build, not commit.
+    do
+        local saved = {}
+        for _i, k in ipairs({ "runningEngine", "target", "baseCommit", "fetchManifest", "installed",
+                              "getState", "saveState", "downloadAndInstall" }) do
+            saved[k] = Engine[k]
+        end
+        local rebuilt = { url = "https://x/new.so", sha256 = sha, commit = "abc", file = "lib-abc-fpNew.so",
+                          built = "2026-12-08T00:00:00Z" }
+        local m = {
+            schema = 2,
+            builds = { fpOld = { kobo = { url = "https://x/old.so", sha256 = sha, commit = "abc",
+                                          file = "lib-abc-fpOld.so", built = "2026-11-28T00:00:00Z" } },
+                       fpNew = { kobo = rebuilt } },
+            bases = { oldbase = "fpOld", newbase = "fpNew" },
+        }
+        local installed_id = "abc/lib-abc-fpOld.so"
+        local engine_state = {}
+        local installs = {}
+        Engine.runningEngine = function() return "abc", true end
+        Engine.target = function() return "kobo" end
+        Engine.baseCommit = function() return "newbase" end
+        Engine.fetchManifest = function() return m end
+        Engine.installed = function() return { enabled = true, commit = "abc", id = installed_id } end
+        Engine.getState = function() return engine_state end
+        Engine.saveState = function(s) engine_state = s end
+        Engine.downloadAndInstall = function(build) table.insert(installs, build); return true end
+        local plugin = { ui = { document = {} } }
+
+        local report = {}
+        assert(Engine.check(plugin, false, "install", nil, report) == true)
+        assert(#installs == 1 and installs[1] == rebuilt)
+
+        -- Installed: up to date.
+        installed_id = "abc/lib-abc-fpNew.so"
+        report = {}
+        assert(Engine.check(plugin, false, "install", nil, report) == false)
+        assert(#installs == 1 and report[1]:find("up to date", 1, true))
+
+        -- A skipped build of the same commit doesn't skip its rebuild.
+        installed_id = "abc/lib-abc-fpOld.so"
+        engine_state = { skip = "abc/lib-abc-fpOld.so" }
+        assert(Engine.check(plugin, false, "install", nil, {}) == true)
+        assert(#installs == 2)
+        engine_state = { skip = Engine.buildId(rebuilt) }
+        assert(Engine.check(plugin, false, "install", nil, {}) == false)
+        assert(#installs == 2)
+
+        for k, v in pairs(saved) do Engine[k] = v end
+    end
+
     -- The running engine's build comes from a new view, not the open book
     -- (whose properties KOReader's saved defaults, data/cr3.ini, may have
     -- set to an earlier engine's).

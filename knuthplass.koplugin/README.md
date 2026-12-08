@@ -155,7 +155,13 @@ reMarkable 1 or 2 uses `remarkable`.)
   those parts of koreader-base. Nightlies with the same fingerprint share
   the build, so most don't need a new one. A device finds its koreader-base
   from the commit in its KOReader version; if the manifest doesn't list it,
-  the newest build is offered.
+  the newest build is offered. When `cre.cpp` changes, the same crengine
+  commit is built again, and the rebuild is offered over the installed one.
+- The check after a KOReader update (below) only sees which functions the
+  engine has, not what they return. When `cre.cpp` changes a function's
+  results, an engine built before the change passes the check but can crash
+  KOReader once a book is open. "Restore standard engine" (Tools) and then
+  "Check for updates" installs the matching build without opening a book.
 - On Android, KOReader links its libraries, engine included, into one
   (`libkoreader-monolibtic.so`), so the engine is built with crengine, the
   libraries it uses and the C++ runtime linked in and hidden

@@ -746,6 +746,8 @@ local function offerInstall(build, exact, current_build, supported, fetch, inter
     local text
     if current_build == "" and not supported then
         text = T(_("This KOReader's engine has no Knuth–Plass line breaking. Install the Knuth–Plass engine %1?"), build.commit)
+    elseif build.commit == current_build then
+        text = T(_("Knuth–Plass engine %1 has been rebuilt for this KOReader version. The installed build was made for another one, and may not work with it."), build.commit)
     else
         text = T(_("Knuth–Plass engine %1 is available (installed: %2)."), build.commit, Engine.buildText(current_build))
     end
@@ -765,7 +767,7 @@ local function offerInstall(build, exact, current_build, supported, fetch, inter
                 text = _("Skip this build"),
                 callback = function()
                     local state = Engine.getState()
-                    state.skip = build.commit
+                    state.skip = Engine.buildId(build)
                     Engine.saveState(state)
                     UIManager:close(dialog)
                 end,
@@ -773,6 +775,17 @@ local function offerInstall(build, exact, current_build, supported, fetch, inter
         }} or nil,
     }
     UIManager:show(dialog)
+end
+
+--- Whether build is the engine already running. The same crengine commit
+-- is rebuilt for each koreader-base whose cre.cpp (the Lua API) changes, so
+-- the commit alone isn't enough: the installed build (its id names the
+-- fingerprint's file) must be this one too.
+-- @param current_build what the running engine reports
+-- @param installed the installed engine's state (Engine.installed()), or nil
+function Engine.isCurrent(build, current_build, installed)
+    if build.commit ~= current_build then return false end
+    return type(installed) == "table" and installed.id == Engine.buildId(build)
 end
 
 --- Check for an engine build for this device and KOReader version.
@@ -816,7 +829,7 @@ function Engine.check(plugin, interactive, mode, fetch, report)
         table.insert(report, T(_("Engine: no builds for this device (%1)."), target))
         return false
     end
-    if build.commit == current_build then
+    if Engine.isCurrent(build, current_build, Engine.installed()) then
         table.insert(report, T(_("Engine: up to date (%1)."), current_build))
         return false
     end
@@ -825,7 +838,7 @@ function Engine.check(plugin, interactive, mode, fetch, report)
         table.insert(report, T(_("Engine: build %1 didn't work with this KOReader version, so it isn't offered again."), build.commit))
         return false
     end
-    if not interactive and state.skip == build.commit then
+    if not interactive and state.skip == Engine.buildId(build) then
         return false
     end
     if not interactive and mode == "install" then
