@@ -154,9 +154,10 @@ reMarkable 1 or 2 uses `remarkable`.)
   lists it in the `engine` release's `manifest.json` under a fingerprint of
   those parts of koreader-base. Nightlies with the same fingerprint share
   the build, so most don't need a new one. A device finds its koreader-base
-  from the commit in its KOReader version; if the manifest doesn't list it,
-  the newest build is offered. When `cre.cpp` changes, the same crengine
-  commit is built again, and the rebuild is offered over the installed one.
+  from the commit in its KOReader version; if the manifest has no build of
+  the latest engine for it, the newest build is offered. When `cre.cpp`
+  changes, the same crengine commit is built again, and the rebuild is
+  offered over the installed one.
 - The check after a KOReader update (below) only sees which functions the
   engine has, not what they return. When `cre.cpp` changes a function's
   results, an engine built before the change passes the check but can crash

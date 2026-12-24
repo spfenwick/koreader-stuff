@@ -612,21 +612,38 @@ do
     assert(Engine.koreaderRef(nil) == nil and Engine.koreaderRef("junk") == nil)
 
     local sha = string.rep("a", 64)
-    local function entry(commit, built, url)
+    local function entry(commit, built, url, file)
         return { kobo = { url = url or "https://x/lib.so", sha256 = sha, commit = commit, built = built,
-                          file = "lib-" .. commit .. ".so" } }
+                          file = file or ("lib-" .. commit .. ".so") } }
     end
     local manifest = {
         schema = 2,
         builds = { fpA = entry("abc", "2026-10-01T00:00:00Z"), fpB = entry("def", "2026-10-20T00:00:00Z") },
         bases = { base1 = "fpA", base2 = "fpB" },
     }
-    -- The build for this koreader-base…
-    local b, exact = Engine.findBuild(manifest, "base1", "kobo")
-    assert(b.commit == "abc" and exact == true)
-    -- …or else the newest.
+    -- The build for this koreader-base when it has the latest crengine commit…
+    local b, exact = Engine.findBuild(manifest, "base2", "kobo")
+    assert(b.commit == "def" and exact == true)
+    -- …or else the newest, even when manifest.bases maps this koreader-base
+    -- to an older fingerprint's build.
+    b, exact = Engine.findBuild(manifest, "base1", "kobo")
+    assert(b.commit == "def" and exact == false)
     b, exact = Engine.findBuild(manifest, "base9", "kobo")
     assert(b.commit == "def" and exact == false)
+    -- When the latest crengine commit was built for multiple koreader-bases,
+    -- each gets its own build.
+    local rebuilt_manifest = {
+        schema = 2,
+        builds = {
+            fpA = entry("def", "2026-10-15T00:00:00Z", nil, "lib-def-fpA.so"),
+            fpB = entry("def", "2026-10-20T00:00:00Z", nil, "lib-def-fpB.so"),
+        },
+        bases = { base1 = "fpA", base2 = "fpB" },
+    }
+    b, exact = Engine.findBuild(rebuilt_manifest, "base1", "kobo")
+    assert(b.file == "lib-def-fpA.so" and exact == true)
+    b, exact = Engine.findBuild(rebuilt_manifest, "base2", "kobo")
+    assert(b.file == "lib-def-fpB.so" and exact == true)
     assert(Engine.findBuild(manifest, "base1", "kobov5") == nil)
     -- Not https, or the old manifest format: nothing.
     assert(Engine.findBuild({ schema = 2, builds = { fpA = entry("abc", "x", "http://x") }, bases = { base1 = "fpA" } }, "base1", "kobo") == nil)
@@ -692,6 +709,22 @@ do
         engine_state = { skip = Engine.buildId(rebuilt) }
         assert(Engine.check(plugin, false, "install", nil, {}) == false)
         assert(#installs == 2)
+
+        -- On an older koreader-base still mapped to fpOld in manifest.bases,
+        -- a newer crengine commit built under fpNew is still offered.
+        local newer = { url = "https://x/newer.so", sha256 = sha, commit = "def", file = "lib-def-fpNew.so",
+                        built = "2026-12-20T00:00:00Z" }
+        m.builds.fpNew.kobo = newer
+        Engine.baseCommit = function() return "oldbase" end
+        installed_id = "abc/lib-abc-fpOld.so"
+        engine_state = {}
+        assert(Engine.check(plugin, false, "install", nil, {}) == true)
+        assert(#installs == 3 and installs[3] == newer)
+        Engine.runningEngine = function() return "def", true end
+        installed_id = "def/lib-def-fpNew.so"
+        report = {}
+        assert(Engine.check(plugin, false, "install", nil, report) == false)
+        assert(#installs == 3 and report[1]:find("up to date", 1, true))
 
         for k, v in pairs(saved) do Engine[k] = v end
     end

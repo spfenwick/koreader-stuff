@@ -7,10 +7,10 @@ The library only has to agree with the rest of KOReader where they meet
 builds by a fingerprint of those parts of koreader-base, and maps each
 koreader-base it has seen to one. A device finds its koreader-base from the
 commit in its version string through the GitHub API. If the manifest has no
-entry for it, the newest build is offered instead. Either way, before
-installing, the library is loaded in a child process (which fails if a
-library or symbol it needs is missing), and must provide every function of
-the running engine (which KOReader's Lua code may call).
+build of the latest engine for it, the newest build is offered instead.
+Either way, before installing, the library is loaded in a child process
+(which fails if a library or symbol it needs is missing), and must provide
+every function of the running engine (which KOReader's Lua code may call).
 
 KOReader's own libs/libkoreader-cre.so is never changed: the engine is kept
 in <data folder>/knuthplass/, and an early user patch (knuthplass_loader.lua)
@@ -197,25 +197,25 @@ local function validBuild(build)
         and true or false
 end
 
---- The manifest's build for this koreader-base and target, and true; or,
--- with no build listed for this koreader-base, the newest one for target
--- and false; or nil.
+--- The manifest's build for this koreader-base and target, and true, when
+-- it has the newest build's crengine commit; otherwise the newest one for
+-- target, and false; or nil.
 function Engine.findBuild(manifest, base, target)
     if type(manifest) ~= "table" or manifest.schema ~= 2 or type(manifest.builds) ~= "table" then
         return nil
     end
+    local newest
+    for _fp, per_target in pairs(manifest.builds) do
+        local candidate = type(per_target) == "table" and per_target[target]
+        if validBuild(candidate) and (not newest or tostring(candidate.built) > tostring(newest.built)) then
+            newest = candidate
+        end
+    end
     local fingerprint = type(manifest.bases) == "table" and manifest.bases[base]
     local builds = fingerprint and manifest.builds[fingerprint]
     local build = type(builds) == "table" and builds[target]
-    if validBuild(build) then
+    if validBuild(build) and (not newest or build.commit == newest.commit) then
         return build, true
-    end
-    local newest
-    for _fp, per_target in pairs(manifest.builds) do
-        build = type(per_target) == "table" and per_target[target]
-        if validBuild(build) and (not newest or tostring(build.built) > tostring(newest.built)) then
-            newest = build
-        end
     end
     if newest then
         return newest, false
